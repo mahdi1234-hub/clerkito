@@ -9,7 +9,7 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "hoirqrkdgbmvpwutwuwj.supabase.co" },
     ],
   },
-  serverExternalPackages: ["pdf-parse", "mammoth"],
+  serverExternalPackages: ["pdf-parse", "mammoth", "@browserbasehq/stagehand", "playwright", "playwright-core"],
 };
 
 export default nextConfig;

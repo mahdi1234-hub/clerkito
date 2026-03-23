@@ -16,14 +16,40 @@ import type {
   SearchImage,
   UnsplashImage,
 } from "@/components/SearchResults";
+import {
+  BrowserResultDisplay,
+  BrowserLoadingIndicator,
+} from "@/components/BrowserAutomation";
 
 interface FileAttachment { name: string; type: string; content: string; size: number; }
+/* eslint-disable @typescript-eslint/no-explicit-any */
+interface BrowserResultData {
+  type: "navigate" | "act" | "extract" | "observe" | "screenshot" | "agent";
+  message?: string;
+  title?: string;
+  url?: string;
+  pageTitle?: string;
+  pageUrl?: string;
+  data?: any;
+  actions?: { selector: string; description: string; method?: string; arguments?: string[] }[];
+  count?: number;
+  screenshot?: string;
+  summary?: string;
+  steps?: { stepNumber: number; type: string; instruction: string; result: any; success: boolean }[];
+  totalSteps?: number;
+  success?: boolean;
+  action?: any;
+}
+
 interface Message {
   id: string;
   role: "user" | "assistant";
   content: string;
   files?: FileAttachment[];
   isSearch?: boolean;
+  isBrowser?: boolean;
+  browserResult?: BrowserResultData;
+  browserAction?: string;
   searchData?: {
     sources: SearchSource[];
     imageResults: SearchImage[];
@@ -68,6 +94,9 @@ export default function ChatPage() {
   const [dragOver, setDragOver] = useState(false);
   const [searchMode, setSearchMode] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
+  const [browserMode, setBrowserMode] = useState(false);
+  const [isBrowserAction, setIsBrowserAction] = useState(false);
+  const [browserUrl, setBrowserUrl] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -242,9 +271,110 @@ export default function ChatPage() {
     }
   };
 
+  /* ─── Browser Automation Handler ─── */
+  const sendBrowserCommand = async () => {
+    if (!input.trim() || isStreaming) return;
+    const command = input.trim();
+    const userMessage: Message = {
+      id: Date.now().toString(),
+      role: "user",
+      content: command,
+      isBrowser: true,
+    };
+    setMessages((prev) => [...prev, userMessage]);
+    setInput("");
+    setIsStreaming(true);
+    setIsBrowserAction(true);
+
+    // Determine action type from user input
+    let action = "agent";
+    let url: string | undefined;
+    const lowerCommand = command.toLowerCase();
+    if (lowerCommand.startsWith("go to ") || lowerCommand.startsWith("navigate to ") || lowerCommand.startsWith("open ")) {
+      action = "navigate";
+      url = command.replace(/^(go to|navigate to|open)\s+/i, "").trim();
+    } else if (lowerCommand.startsWith("extract ") || lowerCommand.startsWith("get data ") || lowerCommand.startsWith("scrape ")) {
+      action = "extract";
+    } else if (lowerCommand.startsWith("observe ") || lowerCommand.startsWith("find elements ") || lowerCommand.startsWith("what can i ")) {
+      action = "observe";
+    } else if (lowerCommand.startsWith("click ") || lowerCommand.startsWith("type ") || lowerCommand.startsWith("scroll ")) {
+      action = "act";
+    } else if (lowerCommand === "screenshot" || lowerCommand === "take screenshot") {
+      action = "screenshot";
+    }
+
+    const assistantMessage: Message = {
+      id: (Date.now() + 1).toString(),
+      role: "assistant",
+      content: "",
+      isBrowser: true,
+      browserAction: action,
+    };
+    setMessages((prev) => [...prev, assistantMessage]);
+
+    try {
+      const response = await fetch("/api/stagehand", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          url,
+          instruction: command,
+          currentUrl: browserUrl || undefined,
+        }),
+      });
+
+      if (!response.ok) {
+        const errData = await response.json();
+        throw new Error(errData.error || "Browser automation failed");
+      }
+
+      const data = await response.json();
+
+      if (data.success && data.result) {
+        // Update browser URL tracking
+        const resultUrl = data.result.pageUrl || data.result.url;
+        if (resultUrl) setBrowserUrl(resultUrl);
+
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMessage.id
+              ? {
+                  ...m,
+                  content: data.result.message || data.result.summary || "Task completed",
+                  browserResult: data.result,
+                }
+              : m
+          )
+        );
+      } else {
+        throw new Error(data.error || "Unknown error");
+      }
+    } catch (error) {
+      console.error("Browser automation error:", error);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantMessage.id
+            ? {
+                ...m,
+                content: `Browser automation error: ${error instanceof Error ? error.message : "Unknown error"}. Please try again.`,
+              }
+            : m
+        )
+      );
+    } finally {
+      setIsStreaming(false);
+      setIsBrowserAction(false);
+    }
+  };
+
   /* ─── Regular Chat Handler ─── */
   const sendMessage = async () => {
     if (!input.trim() || isStreaming) return;
+
+    if (browserMode) {
+      return sendBrowserCommand();
+    }
 
     if (searchMode) {
       return sendSearch();
@@ -343,30 +473,45 @@ export default function ChatPage() {
                 <p className="text-white/40 text-sm font-light max-w-md">Upload files, ask for data analysis, generate charts, create dashboards, build professional PDF reports, or search the web.</p>
                 <div className="flex flex-wrap justify-center gap-3 mt-8">
                   {[
-                    { text: "Search: Latest AI news", isSearch: true },
-                    { text: "Analyze my uploaded file", isSearch: false },
-                    { text: "Generate a sales dashboard", isSearch: false },
-                    { text: "Search: Solar energy trends 2025", isSearch: true },
+                    { text: "Search: Latest AI news", isSearch: true, isBrowser: false },
+                    { text: "Analyze my uploaded file", isSearch: false, isBrowser: false },
+                    { text: "Generate a sales dashboard", isSearch: false, isBrowser: false },
+                    { text: "Search: Solar energy trends 2025", isSearch: true, isBrowser: false },
+                    { text: "Navigate to github.com", isSearch: false, isBrowser: true },
+                    { text: "Go to google.com and search for AI news", isSearch: false, isBrowser: true },
                   ].map((suggestion) => (
                     <button
                       key={suggestion.text}
                       onClick={() => {
-                        if (suggestion.isSearch) {
+                        if (suggestion.isBrowser) {
+                          setBrowserMode(true);
+                          setSearchMode(false);
+                          setInput(suggestion.text);
+                        } else if (suggestion.isSearch) {
                           setSearchMode(true);
+                          setBrowserMode(false);
                           setInput(suggestion.text.replace("Search: ", ""));
                         } else {
                           setSearchMode(false);
+                          setBrowserMode(false);
                           setInput(suggestion.text);
                         }
                         inputRef.current?.focus();
                       }}
                       className={`text-[10px] uppercase tracking-widest border px-4 py-2 rounded-[2px] transition-all duration-300 ${
-                        suggestion.isSearch
+                        suggestion.isBrowser
+                          ? "text-emerald-300/60 border-emerald-400/20 hover:text-emerald-300 hover:border-emerald-400/40"
+                          : suggestion.isSearch
                           ? "text-indigo-300/60 border-indigo-400/20 hover:text-indigo-300 hover:border-indigo-400/40"
                           : "text-white/40 border-white/15 hover:text-white/80 hover:border-white/30"
                       }`}
                     >
-                      {suggestion.isSearch && (
+                      {suggestion.isBrowser && (
+                        <svg className="w-3 h-3 inline mr-1.5 -mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                        </svg>
+                      )}
+                      {suggestion.isSearch && !suggestion.isBrowser && (
                         <svg className="w-3 h-3 inline mr-1.5 -mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                         </svg>
@@ -392,9 +537,19 @@ export default function ChatPage() {
                   </span>
                 )}
 
+                {/* User message with browser badge */}
+                {message.role === "user" && message.isBrowser && (
+                  <span className="inline-flex items-center gap-1 text-[9px] uppercase tracking-widest text-emerald-300/70 mb-2 bg-emerald-400/10 px-2 py-0.5 rounded">
+                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                    </svg>
+                    Browser Agent
+                  </span>
+                )}
+
                 {message.role === "assistant" && (
                   <span className="block text-[9px] uppercase tracking-widest text-white/30 mb-2" style={{ letterSpacing: "0.15em" }}>
-                    {message.isSearch ? "NOVERA SEARCH" : "NOVERA"}
+                    {message.isBrowser ? "NOVERA BROWSER" : message.isSearch ? "NOVERA SEARCH" : "NOVERA"}
                   </span>
                 )}
 
@@ -410,8 +565,27 @@ export default function ChatPage() {
                   </div>
                 )}
 
-                {/* Search results: sources + images + AI answer */}
-                {message.role === "assistant" && message.isSearch ? (
+                {/* Browser automation results */}
+                {message.role === "assistant" && message.isBrowser ? (
+                  <div>
+                    {/* Browser loading indicator */}
+                    {isBrowserAction && !message.browserResult && message.id === messages[messages.length - 1]?.id && (
+                      <BrowserLoadingIndicator action={message.browserAction || "agent"} />
+                    )}
+
+                    {/* Browser result display */}
+                    {message.browserResult && (
+                      <BrowserResultDisplay result={message.browserResult} />
+                    )}
+
+                    {/* Error message fallback */}
+                    {!message.browserResult && !isBrowserAction && message.content && (
+                      <div className="text-sm font-light leading-relaxed whitespace-pre-wrap text-red-300/80">
+                        {message.content}
+                      </div>
+                    )}
+                  </div>
+                ) : message.role === "assistant" && message.isSearch ? (
                   <div>
                     {/* Show search loading skeleton */}
                     {isSearching && message.id === messages[messages.length - 1]?.id && (
@@ -514,10 +688,10 @@ export default function ChatPage() {
 
       <div className="relative z-10 px-4 md:px-8 py-4 border-t border-white/10">
         <div className="max-w-4xl mx-auto">
-          {/* Search mode toggle */}
+          {/* Mode toggles */}
           <div className="flex items-center gap-2 mb-2">
             <button
-              onClick={() => setSearchMode(!searchMode)}
+              onClick={() => { setSearchMode(!searchMode); if (!searchMode) setBrowserMode(false); }}
               className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest px-3 py-1.5 rounded-full border transition-all duration-300 ${
                 searchMode
                   ? "bg-indigo-500/20 border-indigo-400/40 text-indigo-300"
@@ -529,19 +703,39 @@ export default function ChatPage() {
               </svg>
               {searchMode ? "Search Mode ON" : "Search the Web"}
             </button>
+            <button
+              onClick={() => { setBrowserMode(!browserMode); if (!browserMode) setSearchMode(false); }}
+              className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest px-3 py-1.5 rounded-full border transition-all duration-300 ${
+                browserMode
+                  ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
+                  : "bg-transparent border-white/15 text-white/40 hover:text-white/60 hover:border-white/25"
+              }`}
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+              </svg>
+              {browserMode ? "Browser Agent ON" : "Browser Agent"}
+            </button>
             {searchMode && (
               <span className="text-[9px] text-indigo-300/50 tracking-wider">
                 Powered by Firecrawl + Groq
               </span>
             )}
+            {browserMode && (
+              <span className="text-[9px] text-emerald-300/50 tracking-wider">
+                Powered by Stagehand
+              </span>
+            )}
           </div>
 
           <div className={`flex items-end gap-3 backdrop-blur-md border rounded-lg px-5 py-3 transition-all duration-300 ${
-            searchMode
+            browserMode
+              ? "bg-emerald-500/5 border-emerald-400/20"
+              : searchMode
               ? "bg-indigo-500/5 border-indigo-400/20"
               : "bg-white/10 border-white/20"
           }`}>
-            {!searchMode && (
+            {!searchMode && !browserMode && (
               <button onClick={() => fileInputRef.current?.click()} disabled={isUploading} className="text-white/40 hover:text-white/80 transition-colors duration-300 pb-0.5" title="Attach files">
                 {isUploading ? (
                   <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" /></svg>
@@ -557,19 +751,26 @@ export default function ChatPage() {
                 </svg>
               </div>
             )}
+            {browserMode && (
+              <div className="text-emerald-400/60 pb-0.5">
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                </svg>
+              </div>
+            )}
             <input ref={fileInputRef} type="file" multiple onChange={(e) => e.target.files && handleFileUpload(e.target.files)} className="hidden" accept=".pdf,.docx,.doc,.csv,.xlsx,.xls,.json,.txt,.md,.xml,.html,.py,.js,.ts,.java,.c,.cpp,.css,.sql,.yaml,.yml,.png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.avi,.mov,.mkv,.webm,.flv,.wmv" />
             <textarea
               ref={inputRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={searchMode ? "Search the web for anything..." : "Ask anything, upload files, or request charts..."}
+              placeholder={browserMode ? "Tell the AI agent what to do in the browser..." : searchMode ? "Search the web for anything..." : "Ask anything, upload files, or request charts..."}
               rows={1}
               className="flex-1 bg-transparent text-white text-sm font-light placeholder-white/30 outline-none resize-none max-h-32"
               style={{ lineHeight: "1.6" }}
               disabled={isStreaming}
             />
-            <button onClick={sendMessage} disabled={!input.trim() || isStreaming} className={`disabled:opacity-30 transition-all duration-300 pb-0.5 ${searchMode ? "text-indigo-400/60 hover:text-indigo-300" : "text-white/40 hover:text-white"}`}>
+            <button onClick={sendMessage} disabled={!input.trim() || isStreaming} className={`disabled:opacity-30 transition-all duration-300 pb-0.5 ${browserMode ? "text-emerald-400/60 hover:text-emerald-300" : searchMode ? "text-indigo-400/60 hover:text-indigo-300" : "text-white/40 hover:text-white"}`}>
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M5 12h14M12 5l7 7-7 7" /></svg>
             </button>
           </div>
