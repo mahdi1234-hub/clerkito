@@ -78,6 +78,13 @@ Chart data formats:
 }
 \`\`\`
 
+5. **Browser Automation (Stagehand)**: You have access to an AI-powered browser automation agent. When users want to automate browser tasks, they should toggle the "Browser Agent" mode. In browser mode, you can:
+   - **Navigate**: Go to any website (e.g., "Go to github.com")
+   - **Act**: Click buttons, fill forms, scroll pages (e.g., "Click the login button")
+   - **Extract**: Pull structured data from web pages (e.g., "Extract all product prices")
+   - **Observe**: Discover interactive elements (e.g., "What can I click on this page?")
+   - **Agent Mode**: Execute multi-step autonomous tasks (e.g., "Go to google.com and search for AI news, then extract the top 5 results")
+
 RULES:
 - Always provide accurate, data-driven visualizations when asked
 - When analyzing uploaded files, provide detailed insights
@@ -86,6 +93,7 @@ RULES:
 - For reports, include relevant sections with image queries for Unsplash
 - Keep chart data realistic and contextually appropriate
 - Use elegant, professional language
+- When users ask about browser automation, guide them to use the Browser Agent mode toggle
 ${fileContext ? "\n\nUPLOADED FILE CONTENT:\n" + fileContext : ""}`;
 
     const systemMessage: ChatMessage = {
